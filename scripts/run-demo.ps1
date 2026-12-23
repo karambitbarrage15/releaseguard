@@ -68,37 +68,26 @@ function Set-RolloutRelease {
         [string]$ErrorRate = '0.0',
         [string]$LatencyMs = '0'
     )
-    $patch = @{
-        spec = @{
-            template = @{
-                metadata = @{
-                    labels = @{
-                        app = 'checkout-api'
-                        version = $Version
-                    }
-                }
-                spec = @{
-                    containers = @(
-                        @{
-                            name = 'checkout-api'
-                            env = @(
-                                @{ name = 'PYTHONDONTWRITEBYTECODE'; value = '1' },
-                                @{ name = 'PYTHONUNBUFFERED'; value = '1' },
-                                @{ name = 'APP_VERSION'; value = $Version },
-                                @{ name = 'ERROR_RATE'; value = $ErrorRate },
-                                @{ name = 'LATENCY_MS'; value = $LatencyMs }
-                            )
-                        }
-                    )
-                }
-            }
+    # RFC 6902 JSON Patch preserves image, probes, securityContext, resources, envFrom, and volumeMounts.
+    $patch = @(
+        @{ op = 'replace'; path = '/spec/template/metadata/labels/version'; value = $Version },
+        @{
+            op = 'replace'
+            path = '/spec/template/spec/containers/0/env'
+            value = @(
+                @{ name = 'PYTHONDONTWRITEBYTECODE'; value = '1' },
+                @{ name = 'PYTHONUNBUFFERED'; value = '1' },
+                @{ name = 'APP_VERSION'; value = $Version },
+                @{ name = 'ERROR_RATE'; value = $ErrorRate },
+                @{ name = 'LATENCY_MS'; value = $LatencyMs }
+            )
         }
-    } | ConvertTo-Json -Depth 10 -Compress
+    ) | ConvertTo-Json -Depth 6 -Compress
 
     $tmp = [System.IO.Path]::GetTempFileName()
     Set-Content -Path $tmp -Value $patch -NoNewline -Encoding UTF8
     try {
-        kubectl patch rollout checkout-api -n checkout --type=merge --patch-file $tmp | Out-Null
+        kubectl patch rollout checkout-api -n checkout --type=json --patch-file $tmp | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "Failed to patch rollout to $Version" }
     } finally {
         Remove-Item $tmp -Force -ErrorAction SilentlyContinue

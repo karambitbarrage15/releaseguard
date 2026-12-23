@@ -149,18 +149,18 @@ jobs:
           set -euo pipefail
           patch_rollout() {
             local ver="$1" err="$2" lat="$3"
-            kubectl patch rollout checkout-api -n checkout --type=merge -p "{
-              \"spec\": {\"template\": {
-                \"metadata\": {\"labels\": {\"app\": \"checkout-api\", \"version\": \"${ver}\"}},
-                \"spec\": {\"containers\": [{\"name\": \"checkout-api\", \"env\": [
-                  {\"name\": \"PYTHONDONTWRITEBYTECODE\", \"value\": \"1\"},
-                  {\"name\": \"PYTHONUNBUFFERED\", \"value\": \"1\"},
-                  {\"name\": \"APP_VERSION\", \"value\": \"${ver}\"},
-                  {\"name\": \"ERROR_RATE\", \"value\": \"${err}\"},
-                  {\"name\": \"LATENCY_MS\", \"value\": \"${lat}\"}
-                ]}]}
-              }}
-            }"
+            # Use RFC 6902 JSON Patch so only labels.version and containers[0].env change
+            # without clobbering image, probes, securityContext, resources, or volumeMounts.
+            kubectl patch rollout checkout-api -n checkout --type=json -p "[
+              {\"op\":\"replace\",\"path\":\"/spec/template/metadata/labels/version\",\"value\":\"${ver}\"},
+              {\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/env\",\"value\":[
+                {\"name\":\"PYTHONDONTWRITEBYTECODE\",\"value\":\"1\"},
+                {\"name\":\"PYTHONUNBUFFERED\",\"value\":\"1\"},
+                {\"name\":\"APP_VERSION\",\"value\":\"${ver}\"},
+                {\"name\":\"ERROR_RATE\",\"value\":\"${err}\"},
+                {\"name\":\"LATENCY_MS\",\"value\":\"${lat}\"}
+              ]}
+            ]"
           }
 
           start_k6() {
