@@ -1,0 +1,50 @@
+# Primary application service: receives normal & k6 traffic across all ready pods (stable + canary).
+apiVersion: v1
+kind: Service
+metadata:
+  name: checkout-api
+  labels:
+    app: checkout-api
+    monitor: primary
+spec:
+  type: ClusterIP
+  selector:
+    app: checkout-api
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
+---
+# Stable rollout service: Argo Rollouts dynamically manages its selector with rollouts-pod-template-hash.
+apiVersion: v1
+kind: Service
+metadata:
+  name: checkout-api-stable
+  labels:
+    app: checkout-api
+    role: stable
+spec:
+  type: ClusterIP
+  selector:
+    app: checkout-api
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
+---
+# Canary rollout service: Argo Rollouts dynamically manages its selector with rollouts-pod-template-hash.
+apiVersion: v1
+kind: Service
+metadata:
+  name: checkout-api-canary
+  labels:
+    app: checkout-api
+    role: canary
+spec:
+  type: ClusterIP
+  selector:
+    app: checkout-api
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http

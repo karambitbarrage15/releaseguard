@@ -1,0 +1,152 @@
+# Lightweight standalone Prometheus profile (~60 MB RAM) for constrained local laptops (<= 6 GB RAM).
+# Uses the exact same Service DNS name (`kube-prometheus-stack-prometheus.monitoring.svc.cluster.local:9090`)
+# and identical scrape labels (`service`, `namespace`, `pod`, `version`, `rollouts_pod_template_hash`)
+# as gitops/base/service-monitor.yaml, without the 10+ CRD / operator overhead of kube-prometheus-stack.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: prometheus-lite
+  namespace: monitoring
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: prometheus-lite
+rules:
+  - apiGroups: [""]
+    resources: [pods, services, endpoints]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: prometheus-lite
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: prometheus-lite
+subjects:
+  - kind: ServiceAccount
+    name: prometheus-lite
+    namespace: monitoring
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-lite-config
+  namespace: monitoring
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 10s
+      scrape_timeout: 5s
+      evaluation_interval: 15s
+
+    scrape_configs:
+      # Scrapes ONLY the primary checkout-api Service (label monitor=primary) -> zero duplicate scrapes.
+      - job_name: checkout-api
+        metrics_path: /metrics
+        kubernetes_sd_configs:
+          - role: endpoints
+            namespaces:
+              names:
+                - checkout
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_service_label_app]
+            action: keep
+            regex: checkout-api
+          - source_labels: [__meta_kubernetes_service_label_monitor]
+            action: keep
+            regex: primary
+          - source_labels: [__meta_kubernetes_endpoint_port_name]
+            action: keep
+            regex: http
+          - source_labels: [__meta_kubernetes_namespace]
+            target_label: namespace
+          - source_labels: [__meta_kubernetes_service_name]
+            target_label: service
+          - source_labels: [__meta_kubernetes_pod_name]
+            target_label: pod
+          - source_labels: [__meta_kubernetes_pod_label_version]
+            target_label: version
+          - source_labels: [__meta_kubernetes_pod_label_rollouts_pod_template_hash]
+            target_label: rollouts_pod_template_hash
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prometheus-lite
+  namespace: monitoring
+  labels:
+    app: prometheus-lite
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: prometheus-lite
+  template:
+    metadata:
+      labels:
+        app: prometheus-lite
+    spec:
+      serviceAccountName: prometheus-lite
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+      containers:
+        - name: prometheus
+          image: prom/prometheus:v3.2.1
+          args:
+            - --config.file=/etc/prometheus/prometheus.yml
+            - --storage.tsdb.path=/prometheus
+            - --storage.tsdb.retention.time=6h
+          ports:
+            - name: http
+              containerPort: 9090
+          resources:
+            requests:
+              cpu: 50m
+              memory: 96Mi
+            limits:
+              cpu: 300m
+              memory: 256Mi
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /-/healthy
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          volumeMounts:
+            - name: config
+              mountPath: /etc/prometheus
+            - name: storage
+              mountPath: /prometheus
+      volumes:
+        - name: config
+          configMap:
+            name: prometheus-lite-config
+        - name: storage
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kube-prometheus-stack-prometheus
+  namespace: monitoring
+  labels:
+    app: prometheus-lite
+spec:
+  selector:
+    app: prometheus-lite
+  ports:
+    - name: http
+      port: 9090
+      targetPort: http

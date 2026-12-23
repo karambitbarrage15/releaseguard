@@ -1,0 +1,22 @@
+# Scrapes ONLY the primary checkout-api Service (monitor: primary) so every pod is scraped exactly once.
+# Prometheus sanitizes Kubernetes label hyphens to underscores:
+#   rollouts-pod-template-hash -> rollouts_pod_template_hash
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: checkout-api
+  labels:
+    app: checkout-api
+spec:
+  selector:
+    matchLabels:
+      app: checkout-api
+      monitor: primary
+  podTargetLabels:
+    - version
+    - rollouts-pod-template-hash
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 10s
+      scrapeTimeout: 5s

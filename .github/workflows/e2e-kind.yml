@@ -1,0 +1,268 @@
+name: E2E Kind Verification
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "app/**"
+      - "gitops/**"
+      - "infra/**"
+      - "loadtest/**"
+      - ".github/workflows/e2e-kind.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  e2e-progressive-delivery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create kind cluster
+        uses: helm/kind-action@v1.12.0
+        with:
+          cluster_name: releaseguard
+          config: infra/kind-config.yaml
+          wait: 120s
+
+      - name: Install Argo Rollouts & prometheus-lite
+        run: |
+          set -euo pipefail
+          kubectl create namespace argo-rollouts --dry-run=client -o yaml | kubectl apply -f -
+          kubectl create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
+          kubectl create namespace checkout --dry-run=client -o yaml | kubectl apply -f -
+
+          helm repo add argo https://argoproj.github.io/argo-helm --force-update
+          helm repo update
+          helm upgrade --install argo-rollouts argo/argo-rollouts \
+            --namespace argo-rollouts \
+            --version 2.44.2 \
+            --set dashboard.enabled=false \
+            --set controller.replicas=1 \
+            --wait --timeout 3m
+
+          # Install ServiceMonitor CRD only so gitops/overlays/local validates cleanly
+          kubectl apply --server-side -f https://raw.githubusercontent.com/prometheus-operator/prometheus-operator/v0.79.2/example/prometheus-operator-crd/monitoring.coreos.com_servicemonitors.yaml
+          kubectl apply -f infra/prometheus-lite.yaml
+          kubectl wait --for=condition=Available deploy/prometheus-lite -n monitoring --timeout=120s
+
+      - name: Build & load checkout-api:v1.0.0
+        run: |
+          set -euo pipefail
+          docker build -t checkout-api:v1.0.0 ./app
+          kind load docker-image checkout-api:v1.0.0 --name releaseguard
+          kubectl apply -k gitops/overlays/local
+          kubectl wait --for=condition=Ready pod -l app=checkout-api -n checkout --timeout=120s
+          kubectl create configmap k6-scripts -n checkout \
+            --from-file=smoke.js=loadtest/smoke.js \
+            --from-file=steady.js=loadtest/steady.js \
+            --from-file=stress.js=loadtest/stress.js \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+      - name: Verify Prometheus labels & zero duplicate scrapes (PROM-LBL)
+        run: |
+          set -euo pipefail
+          mkdir -p results
+          kubectl run k6-smoke --rm -i --restart=Never -n checkout \
+            --image=grafana/k6:0.55.0 \
+            --overrides='{"spec":{"containers":[{"name":"k6-smoke","image":"grafana/k6:0.55.0","args":["run","/scripts/smoke.js"],"env":[{"name":"DURATION","value":"15s"}],"volumeMounts":[{"name":"s","mountPath":"/scripts"}]}],"volumes":[{"name":"s","configMap":{"name":"k6-scripts"}}]}}' \
+            | tee results/k6-smoke.log
+
+          kubectl port-forward -n monitoring svc/kube-prometheus-stack-prometheus 19090:9090 >/tmp/pf.log 2>&1 &
+          PF_PID=$!
+          trap "kill $PF_PID 2>/dev/null || true" EXIT
+          sleep 4
+
+          python3 - <<'PY'
+          import json, urllib.parse, urllib.request
+          q = urllib.parse.urlencode({"match[]": 'http_requests_total{namespace="checkout"}'})
+          data = json.loads(urllib.request.urlopen(f"http://127.0.0.1:19090/api/v1/series?{q}").read())
+          assert data["status"] == "success" and data["data"], f"No series found: {data}"
+          required = ("service", "namespace", "pod", "version", "rollouts_pod_template_hash")
+          pod_services = {}
+          for s in data["data"]:
+              for lbl in required:
+                  assert s.get(lbl), f"Missing {lbl} in {s}"
+              pod_services.setdefault(s["pod"], set()).add(s["service"])
+          for pod, svcs in pod_services.items():
+              assert len(svcs) == 1, f"Duplicate scrapes for {pod}: {svcs}"
+          print(f"PASS PROM-LBL: {len(pod_services)} pods verified, zero duplicate scrapes.")
+          PY
+
+      - name: Run standalone fail-closed negative tests (NEG-1, NEG-2, NEG-3)
+        run: |
+          set -euo pipefail
+          mkdir -p results
+          run_neg() {
+            local id="$1" name="$2" addr="$3" query="$4"
+            kubectl delete analysisrun "$name" -n checkout --ignore-not-found
+            cat <<EOF | kubectl apply -f -
+          apiVersion: argoproj.io/v1alpha1
+          kind: AnalysisRun
+          metadata:
+            name: ${name}
+            namespace: checkout
+          spec:
+            metrics:
+              - name: check
+                interval: 5s
+                count: 2
+                failureLimit: 1
+                inconclusiveLimit: 1
+                consecutiveErrorLimit: 2
+                successCondition: len(result) == 1 && !isNaN(result[0]) && !isInf(result[0]) && result[0] >= 0.98
+                failureCondition: len(result) == 0 || isNaN(result[0]) || isInf(result[0]) || result[0] < 0.98
+                provider:
+                  prometheus:
+                    address: "${addr}"
+                    query: '${query}'
+          EOF
+            local start_ts=$(date +%s) phase=""
+            for _ in $(seq 1 30); do
+              phase=$(kubectl get analysisrun "$name" -n checkout -o jsonpath='{.status.phase}' 2>/dev/null || true)
+              if [[ "$phase" == "Failed" || "$phase" == "Error" || "$phase" == "Successful" || "$phase" == "Inconclusive" ]]; then
+                break
+              fi
+              sleep 3
+            done
+            local elapsed=$(( $(date +%s) - start_ts ))
+            echo "${id}: phase=${phase} elapsed=${elapsed}s" | tee -a results/e2e-summary.txt
+            kubectl delete analysisrun "$name" -n checkout --ignore-not-found
+            [[ "$phase" == "Failed" || "$phase" == "Error" ]]
+          }
+
+          run_neg "NEG-1" "neg-prom-unavailable" "http://prometheus-missing.monitoring.svc.cluster.local:9090" "vector(1)"
+          run_neg "NEG-2" "neg-empty-result" "http://kube-prometheus-stack-prometheus.monitoring.svc.cluster.local:9090" 'sum(rate(http_requests_total{namespace="checkout",rollouts_pod_template_hash="nonexistent000"}[1m]))'
+          run_neg "NEG-3" "neg-nan-value" "http://kube-prometheus-stack-prometheus.monitoring.svc.cluster.local:9090" "vector(0) / vector(0)"
+
+      - name: Run live Rollout scenarios (POS-1, NEG-4..NEG-8)
+        run: |
+          set -euo pipefail
+          patch_rollout() {
+            local ver="$1" err="$2" lat="$3"
+            kubectl patch rollout checkout-api -n checkout --type=merge -p "{
+              \"spec\": {\"template\": {
+                \"metadata\": {\"labels\": {\"app\": \"checkout-api\", \"version\": \"${ver}\"}},
+                \"spec\": {\"containers\": [{\"name\": \"checkout-api\", \"env\": [
+                  {\"name\": \"PYTHONDONTWRITEBYTECODE\", \"value\": \"1\"},
+                  {\"name\": \"PYTHONUNBUFFERED\", \"value\": \"1\"},
+                  {\"name\": \"APP_VERSION\", \"value\": \"${ver}\"},
+                  {\"name\": \"ERROR_RATE\", \"value\": \"${err}\"},
+                  {\"name\": \"LATENCY_MS\", \"value\": \"${lat}\"}
+                ]}]}
+              }}
+            }"
+          }
+
+          start_k6() {
+            local name="$1" script="$2" url="$3" dur="$4" rps="${5:-15}"
+            kubectl delete pod "$name" -n checkout --ignore-not-found --wait=true
+            cat <<EOF | kubectl apply -f -
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: ${name}
+            namespace: checkout
+          spec:
+            restartPolicy: Never
+            containers:
+              - name: k6
+                image: grafana/k6:0.55.0
+                args: ["run", "--summary-trend-stats=avg,min,med,max,p(90),p(95),p(99)", "/scripts/${script}"]
+                env:
+                  - name: BASE_URL
+                    value: "${url}"
+                  - name: DURATION
+                    value: "${dur}"
+                  - name: RPS
+                    value: "${rps}"
+                volumeMounts:
+                  - name: s
+                    mountPath: /scripts
+            volumes:
+              - name: s
+                configMap:
+                  name: k6-scripts
+          EOF
+          }
+
+          wait_phase() {
+            local target="$1" max_sec="$2" start_ts=$(date +%s) phase="" aborted=""
+            while (( $(date +%s) - start_ts < max_sec )); do
+              phase=$(kubectl get rollout checkout-api -n checkout -o jsonpath='{.status.phase}' 2>/dev/null || true)
+              aborted=$(kubectl get rollout checkout-api -n checkout -o jsonpath='{.status.abort}' 2>/dev/null || true)
+              if [[ "$phase" == "$target" ]]; then
+                echo "${phase}:${aborted}:$(( $(date +%s) - start_ts ))"
+                return 0
+              fi
+              sleep 3
+            done
+            echo "TIMEOUT(${phase}):${aborted}:$(( $(date +%s) - start_ts ))"
+            return 1
+          }
+
+          # Wait for initial baseline v1.0.0 to be Healthy
+          wait_phase "Healthy" 120 >/dev/null
+
+          # POS-1: Healthy v2.0.0 canary (20 -> 40 -> 80 -> 100%)
+          start_k6 "k6-steady-pos" "steady.js" "http://checkout-api.checkout.svc.cluster.local:8000" "6m" 15
+          sleep 10
+          patch_rollout "2.0.0" "0.0" "20"
+          sleep 10
+          res=$(wait_phase "Healthy" 360)
+          echo "POS-1 (v2.0.0 healthy promotion): ${res}" | tee -a results/e2e-summary.txt
+          kubectl delete pod k6-steady-pos -n checkout --ignore-not-found
+
+          # NEG-4: Insufficient traffic (no k6)
+          patch_rollout "2.0.1-notraffic" "0.0" "0"
+          sleep 10
+          res=$(wait_phase "Degraded" 180)
+          echo "NEG-4 (insufficient traffic): ${res}" | tee -a results/e2e-summary.txt
+          patch_rollout "2.0.0" "0.0" "20"
+          wait_phase "Healthy" 120 >/dev/null
+
+          # NEG-5 + NEG-8: High error rate (35%) + parallel stable probe
+          start_k6 "k6-steady-err" "steady.js" "http://checkout-api.checkout.svc.cluster.local:8000" "4m" 15
+          start_k6 "k6-stable-err" "smoke.js" "http://checkout-api-stable.checkout.svc.cluster.local:8000" "90s" 2
+          sleep 10
+          patch_rollout "2.1.0-err" "0.35" "0"
+          sleep 10
+          res=$(wait_phase "Degraded" 180)
+          echo "NEG-5 (high error rate 0.35): ${res}" | tee -a results/e2e-summary.txt
+          kubectl wait --for=jsonpath='{.status.phase}'=Succeeded pod/k6-stable-err -n checkout --timeout=120s
+          kubectl logs k6-stable-err -n checkout | tee results/k6-stable-neg5.log | grep -E 'http_req_failed|http_req_duration' || true
+          kubectl delete pod k6-steady-err k6-stable-err -n checkout --ignore-not-found
+          patch_rollout "2.0.0" "0.0" "20"
+          res7=$(wait_phase "Healthy" 120)
+          echo "NEG-7 (restored after NEG-5): ${res7}" | tee -a results/e2e-summary.txt
+
+          # NEG-6 + NEG-8: High latency (600ms) + parallel stable probe
+          start_k6 "k6-steady-slow" "steady.js" "http://checkout-api.checkout.svc.cluster.local:8000" "4m" 15
+          start_k6 "k6-stable-slow" "smoke.js" "http://checkout-api-stable.checkout.svc.cluster.local:8000" "90s" 2
+          sleep 10
+          patch_rollout "2.2.0-slow" "0.0" "600"
+          sleep 10
+          res=$(wait_phase "Degraded" 180)
+          echo "NEG-6 (high latency 600ms): ${res}" | tee -a results/e2e-summary.txt
+          kubectl wait --for=jsonpath='{.status.phase}'=Succeeded pod/k6-stable-slow -n checkout --timeout=120s
+          kubectl logs k6-stable-slow -n checkout | tee results/k6-stable-neg6.log | grep -E 'http_req_failed|http_req_duration' || true
+          kubectl delete pod k6-steady-slow k6-stable-slow -n checkout --ignore-not-found
+          patch_rollout "2.0.0" "0.0" "20"
+          res7b=$(wait_phase "Healthy" 120)
+          echo "NEG-7b (restored after NEG-6): ${res7b}" | tee -a results/e2e-summary.txt
+
+          # Stress profile on healthy v2.0.0
+          start_k6 "k6-stress" "stress.js" "http://checkout-api.checkout.svc.cluster.local:8000" "2m" 15
+          kubectl wait --for=jsonpath='{.status.phase}'=Succeeded pod/k6-stress -n checkout --timeout=180s
+          kubectl logs k6-stress -n checkout | tee results/k6-stress.log | grep -E 'http_req_failed|http_req_duration|http_reqs' || true
+
+      - name: Upload E2E verification results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-kind-results
+          path: results/
+          retention-days: 30

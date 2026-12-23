@@ -1,0 +1,10 @@
+# ONLY the local demo overlay enables ALLOW_FAULT_INJECTION.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: checkout-api-config
+data:
+  APP_VERSION: "1.0.0"
+  ALLOW_FAULT_INJECTION: "true"
+  ERROR_RATE: "0.0"
+  LATENCY_MS: "0"

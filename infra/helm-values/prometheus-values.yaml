@@ -1,0 +1,69 @@
+# Laptop-friendly kube-prometheus-stack values for kind (~2.8 GB Docker RAM budget)
+alertmanager:
+  # Alertmanager is disabled in the constrained local profile to save RAM; PrometheusRule CRDs stay enabled.
+  enabled: false
+
+grafana:
+  enabled: true
+  adminPassword: admin
+  resources:
+    requests:
+      cpu: 25m
+      memory: 96Mi
+    limits:
+      cpu: 250m
+      memory: 256Mi
+  sidecar:
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      labelValue: "1"
+      searchNamespace: ALL
+
+prometheus:
+  prometheusSpec:
+    retention: 6h
+    scrapeInterval: 10s
+    evaluationInterval: 15s
+    # Discover ServiceMonitors and PrometheusRules across all namespaces regardless of Helm release labels
+    serviceMonitorSelectorNilUsesHelmValues: false
+    serviceMonitorSelector: {}
+    serviceMonitorNamespaceSelector: {}
+    ruleSelectorNilUsesHelmValues: false
+    ruleSelector: {}
+    ruleNamespaceSelector: {}
+    resources:
+      requests:
+        cpu: 50m
+        memory: 192Mi
+      limits:
+        cpu: 400m
+        memory: 512Mi
+
+prometheusOperator:
+  admissionWebhooks:
+    enabled: false
+  tls:
+    enabled: false
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
+kubeStateMetrics:
+  enabled: false
+
+# Disable control-plane scrapers that are inaccessible by default in kind
+kubeControllerManager:
+  enabled: false
+kubeEtcd:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeProxy:
+  enabled: false
+nodeExporter:
+  enabled: false

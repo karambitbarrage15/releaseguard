@@ -1,0 +1,71 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: checkout-api-slo
+  labels:
+    app: checkout-api
+spec:
+  args:
+    - name: canary-hash
+    - name: namespace
+      value: checkout
+    - name: min-requests
+      value: "20"
+    - name: prometheus-address
+      value: http://kube-prometheus-stack-prometheus.monitoring.svc.cluster.local:9090
+  metrics:
+    # Gate 1: Require sufficient canary traffic samples so low/zero traffic fails closed.
+    - name: canary-min-traffic
+      interval: 15s
+      count: 2
+      failureLimit: 1
+      inconclusiveLimit: 1
+      consecutiveErrorLimit: 2
+      successCondition: len(result) == 1 && !isNaN(result[0]) && !isInf(result[0]) && result[0] >= asFloat("{{args.min-requests}}")
+      failureCondition: len(result) == 0 || isNaN(result[0]) || isInf(result[0]) || result[0] < asFloat("{{args.min-requests}}")
+      provider:
+        prometheus:
+          address: "{{args.prometheus-address}}"
+          query: |
+            sum(increase(http_requests_total{namespace="{{args.namespace}}",service="checkout-api",rollouts_pod_template_hash="{{args.canary-hash}}"}[1m]))
+
+    # Gate 2: Fail-closed canary-only success rate (>= 98%).
+    # Written as 1 - (5xx / total) with `or vector(0)` on the 5xx numerator so:
+    #   - 0 errors with valid traffic  -> 1.0 (PASS)
+    #   - 100% 5xx with valid traffic  -> 0.0 (FAIL)
+    #   - 0 total traffic              -> []  (FAIL closed)
+    - name: canary-success-rate
+      interval: 15s
+      count: 2
+      failureLimit: 1
+      inconclusiveLimit: 1
+      consecutiveErrorLimit: 2
+      successCondition: len(result) == 1 && !isNaN(result[0]) && !isInf(result[0]) && result[0] >= 0.98
+      failureCondition: len(result) == 0 || isNaN(result[0]) || isInf(result[0]) || result[0] < 0.98
+      provider:
+        prometheus:
+          address: "{{args.prometheus-address}}"
+          query: |
+            1 - (
+              (sum(rate(http_requests_total{namespace="{{args.namespace}}",service="checkout-api",rollouts_pod_template_hash="{{args.canary-hash}}",status=~"5.."}[1m])) or vector(0))
+              /
+              sum(rate(http_requests_total{namespace="{{args.namespace}}",service="checkout-api",rollouts_pod_template_hash="{{args.canary-hash}}"}[1m]))
+            )
+
+    # Gate 3: Fail-closed canary-only P95 latency (<= 400ms).
+    - name: canary-p95-latency-seconds
+      interval: 15s
+      count: 2
+      failureLimit: 1
+      inconclusiveLimit: 1
+      consecutiveErrorLimit: 2
+      successCondition: len(result) == 1 && !isNaN(result[0]) && !isInf(result[0]) && result[0] <= 0.40
+      failureCondition: len(result) == 0 || isNaN(result[0]) || isInf(result[0]) || result[0] > 0.40
+      provider:
+        prometheus:
+          address: "{{args.prometheus-address}}"
+          query: |
+            histogram_quantile(
+              0.95,
+              sum(rate(http_request_duration_seconds_bucket{namespace="{{args.namespace}}",service="checkout-api",rollouts_pod_template_hash="{{args.canary-hash}}"}[1m])) by (le)
+            )

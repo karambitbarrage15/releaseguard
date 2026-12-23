@@ -1,0 +1,114 @@
+{
+  "title": "ReleaseGuard - Checkout API Canary vs Stable",
+  "uid": "releaseguard-checkout-api",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "refresh": "5s",
+  "time": { "from": "now-15m", "to": "now" },
+  "tags": ["releaseguard", "argo-rollouts", "canary", "sre"],
+  "panels": [
+    {
+      "id": 1,
+      "title": "Request Rate (RPS) by Revision",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "sum by (version, rollouts_pod_template_hash) (rate(http_requests_total{namespace=\"checkout\",service=\"checkout-api\"}[30s]))",
+          "legendFormat": "v{{version}} ({{rollouts_pod_template_hash}})"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "reqps", "custom": { "lineWidth": 2, "fillOpacity": 12 } }
+      }
+    },
+    {
+      "id": 2,
+      "title": "5xx Error Rate (%) by Revision (SLO < 2%)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "100 * ((sum by (version, rollouts_pod_template_hash) (rate(http_requests_total{namespace=\"checkout\",service=\"checkout-api\",status=~\"5..\"}[30s])) or (0 * sum by (version, rollouts_pod_template_hash) (rate(http_requests_total{namespace=\"checkout\",service=\"checkout-api\"}[30s])))) / sum by (version, rollouts_pod_template_hash) (rate(http_requests_total{namespace=\"checkout\",service=\"checkout-api\"}[30s])))",
+          "legendFormat": "v{{version}} ({{rollouts_pod_template_hash}})"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 2 }
+            ]
+          },
+          "custom": { "lineWidth": 2, "thresholdsStyle": { "mode": "line+area" } }
+        }
+      }
+    },
+    {
+      "id": 3,
+      "title": "P95 Latency (ms) by Revision (SLO <= 400ms)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "1000 * histogram_quantile(0.95, sum by (le, version, rollouts_pod_template_hash) (rate(http_request_duration_seconds_bucket{namespace=\"checkout\",service=\"checkout-api\"}[1m])))",
+          "legendFormat": "P95 v{{version}} ({{rollouts_pod_template_hash}})"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 400 }
+            ]
+          },
+          "custom": { "lineWidth": 2, "thresholdsStyle": { "mode": "line" } }
+        }
+      }
+    },
+    {
+      "id": 4,
+      "title": "P99 Latency (ms) by Revision",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "1000 * histogram_quantile(0.99, sum by (le, version, rollouts_pod_template_hash) (rate(http_request_duration_seconds_bucket{namespace=\"checkout\",service=\"checkout-api\"}[1m])))",
+          "legendFormat": "P99 v{{version}} ({{rollouts_pod_template_hash}})"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "ms", "min": 0, "custom": { "lineWidth": 2 } }
+      }
+    },
+    {
+      "id": 5,
+      "title": "Active Ready Pods by Revision",
+      "type": "timeseries",
+      "gridPos": { "h": 7, "w": 24, "x": 0, "y": 16 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "count by (version, rollouts_pod_template_hash) (up{namespace=\"checkout\",service=\"checkout-api\"} == 1)",
+          "legendFormat": "v{{version}} ({{rollouts_pod_template_hash}})"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "short", "min": 0, "decimals": 0, "custom": { "drawStyle": "bars", "fillOpacity": 50 } }
+      }
+    }
+  ]
+}

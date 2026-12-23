@@ -1,0 +1,8 @@
+# Single-node kind cluster profile tuned for <= 6 GB host / ~2.8 GB Docker RAM.
+# For machines with >= 8 GB host RAM, use infra/kind-config-3node.yaml (1 control-plane + 2 workers).
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: releaseguard
+nodes:
+  - role: control-plane
+    image: kindest/node:v1.31.4@sha256:2cb39f7295fe7eafee0842b1052a599a4fb0f8bcf3f83d96c7f4864c357c6c30

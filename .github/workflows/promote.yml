@@ -1,0 +1,37 @@
+name: Promote GitOps Tag
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  bump-prod-image:
+    if: ${{ github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Update immutable image tag in gitops/overlays/prod
+        env:
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          SHORT_SHA="${SHA:0:7}"
+          NEW_TAG="sha-${SHORT_SHA}"
+          sed -i "s/newTag: .*/newTag: ${NEW_TAG}/" gitops/overlays/prod/kustomization.yaml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet gitops/overlays/prod/kustomization.yaml; then
+            echo "No image tag change detected."
+            exit 0
+          fi
+          git add gitops/overlays/prod/kustomization.yaml
+          git commit -m "chore(gitops): promote checkout-api to ${NEW_TAG} [skip ci]"
+          git push origin main

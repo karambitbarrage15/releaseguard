@@ -1,0 +1,51 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: checkout-api-alerts
+  namespace: checkout
+  labels:
+    app: checkout-api
+spec:
+  groups:
+    - name: checkout-api.slo
+      interval: 15s
+      rules:
+        - alert: HighCanaryErrorRate
+          expr: |
+            (
+              (sum by (rollouts_pod_template_hash, version) (rate(http_requests_total{namespace="checkout",service="checkout-api",status=~"5.."}[1m])) or (0 * sum by (rollouts_pod_template_hash, version) (rate(http_requests_total{namespace="checkout",service="checkout-api"}[1m]))))
+              /
+              sum by (rollouts_pod_template_hash, version) (rate(http_requests_total{namespace="checkout",service="checkout-api"}[1m]))
+            ) > 0.02
+          for: 30s
+          labels:
+            severity: critical
+            service: checkout-api
+          annotations:
+            summary: "High 5xx error rate on checkout-api revision {{ $labels.version }}"
+            description: "5xx error rate exceeded 2% for revision hash {{ $labels.rollouts_pod_template_hash }} (current: {{ $value | humanizePercentage }})."
+
+        - alert: HighLatencyP95
+          expr: |
+            histogram_quantile(
+              0.95,
+              sum by (le, rollouts_pod_template_hash, version) (rate(http_request_duration_seconds_bucket{namespace="checkout",service="checkout-api"}[1m]))
+            ) > 0.40
+          for: 45s
+          labels:
+            severity: warning
+            service: checkout-api
+          annotations:
+            summary: "High P95 latency on checkout-api revision {{ $labels.version }}"
+            description: "P95 latency exceeded 400ms for revision hash {{ $labels.rollouts_pod_template_hash }} (current: {{ $value | humanizeDuration }})."
+
+        - alert: InsufficientCanaryTraffic
+          expr: |
+            sum(increase(http_requests_total{namespace="checkout",service="checkout-api"}[2m])) < 10
+          for: 1m
+          labels:
+            severity: warning
+            service: checkout-api
+          annotations:
+            summary: "Low traffic on checkout-api"
+            description: "Total request count in the last 2m dropped below 10; progressive delivery gates will fail closed."
