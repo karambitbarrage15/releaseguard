@@ -198,6 +198,10 @@ jobs:
                 echo "${phase}:${aborted}:$(( $(date +%s) - start_ts ))"
                 return 0
               fi
+              if [[ "$target" == "Healthy" && "$phase" == "Degraded" ]]; then
+                echo "UNEXPECTED_DEGRADED:${aborted}:$(( $(date +%s) - start_ts ))"
+                return 1
+              fi
               sleep 3
             done
             echo "TIMEOUT(${phase}):${aborted}:$(( $(date +%s) - start_ts ))"
@@ -258,6 +262,15 @@ jobs:
           start_k6 "k6-stress" "stress.js" "http://checkout-api.checkout.svc.cluster.local:8000" "2m" 15
           kubectl wait --for=jsonpath='{.status.phase}'=Succeeded pod/k6-stress -n checkout --timeout=180s
           kubectl logs k6-stress -n checkout | tee results/k6-stress.log | grep -E 'http_req_failed|http_req_duration|http_reqs' || true
+
+      - name: Collect diagnostics on failure
+        if: failure()
+        run: |
+          mkdir -p results
+          kubectl get rollout,analysisrun,pods,svc -n checkout -o wide | tee results/debug-overview.txt || true
+          kubectl get analysisrun -n checkout -o yaml > results/debug-analysisruns.yaml || true
+          kubectl get rollout checkout-api -n checkout -o yaml > results/debug-rollout.yaml || true
+          kubectl logs -n argo-rollouts -l app.kubernetes.io/name=argo-rollouts --tail=60 > results/debug-argo-rollouts.log || true
 
       - name: Upload E2E verification results
         if: always()

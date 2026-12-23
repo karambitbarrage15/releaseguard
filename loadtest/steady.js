@@ -8,6 +8,9 @@ const RPS = Number(__ENV.RPS || 15);
 const DURATION = __ENV.DURATION || '3m';
 
 export const options = {
+  // Disable HTTP keep-alive reuse so kube-proxy distributes requests across both
+  // stable and newly scaled canary pods behind the ClusterIP Service.
+  noConnectionReuse: true,
   scenarios: {
     steady_orders: {
       executor: 'constant-arrival-rate',

@@ -180,7 +180,12 @@ async def list_orders(request: Request) -> dict[str, object]:
     return {
         "version": cfg.app_version,
         "orders": [
-            {"order_id": "ord-1001", "item": "mechanical-keyboard", "quantity": 1, "status": "paid"},
+            {
+                "order_id": "ord-1001",
+                "item": "mechanical-keyboard",
+                "quantity": 1,
+                "status": "paid",
+            },
             {"order_id": "ord-1002", "item": "usb-c-hub", "quantity": 2, "status": "shipped"},
         ],
     }
