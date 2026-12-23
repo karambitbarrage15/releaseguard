@@ -91,7 +91,7 @@ spec:
             args:
               - name: canary-hash
                 valueFrom:
-                  podTemplateHashValue: Canary
+                  podTemplateHashValue: Latest
               - name: namespace
                 value: checkout
               - name: min-requests
@@ -104,7 +104,7 @@ spec:
             args:
               - name: canary-hash
                 valueFrom:
-                  podTemplateHashValue: Canary
+                  podTemplateHashValue: Latest
               - name: namespace
                 value: checkout
               - name: min-requests
@@ -117,7 +117,7 @@ spec:
             args:
               - name: canary-hash
                 valueFrom:
-                  podTemplateHashValue: Canary
+                  podTemplateHashValue: Latest
               - name: namespace
                 value: checkout
               - name: min-requests
