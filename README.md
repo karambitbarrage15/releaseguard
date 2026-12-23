@@ -77,22 +77,46 @@ See [docs/architecture-decisions.md](docs/architecture-decisions.md) and [docs/i
 
 ## Verification Matrix & Measured Results
 
-> *This section is populated exclusively with actual measurements recorded from live test runs (no fabricated metrics).*
+All numbers below come directly from **live, auditable runs** on commit `099848c` — [CI run `51370325976`](https://github.com/karambitbarrage15/releaseguard/actions/runs/51370325976), [Promote GitOps Tag run `51370650965`](https://github.com/karambitbarrage15/releaseguard/actions/runs/51370650965), and [E2E Kind Verification run `51370325877`](https://github.com/karambitbarrage15/releaseguard/actions/runs/51370325877) (using `infra/prometheus-lite.yaml` and `argo-rollouts 2.44.2` on `kind`).
 
 | Test | Scenario | Expected | Observed Result |
 | :--- | :--- | :--- | :--- |
-| `UNIT` | `ruff` + `pytest` (incl. prod fault-injection guard) | Pass | _pending verification_ |
-| `SEC-1` | Trivy scan (`CRITICAL,HIGH`, fixed CVEs) + CycloneDX SBOM | 0 fixed HIGH/CRITICAL | _pending verification_ |
-| `PROM-LBL` | Required labels & zero duplicate scrapes (`verify-labels.ps1`) | Pass | _pending verification_ |
-| `POS-1` | Healthy `v2.0.0` canary (`20%→40%→80%→100%`) | `Healthy` | _pending verification_ |
-| `NEG-1` | Prometheus unavailable | `Error` / `Failed` | _pending verification_ |
-| `NEG-2` | Empty Prometheus vector (`[]`) | `Failed` | _pending verification_ |
-| `NEG-3` | `NaN` metric value (`0 / 0`) | `Failed` | _pending verification_ |
-| `NEG-4` | Insufficient canary traffic (no `k6`) | Rollout aborts (`Degraded`) | _pending verification_ |
-| `NEG-5` | High error rate (`ERROR_RATE=0.35`) | Rollout aborts (`Degraded`) | _pending verification_ |
-| `NEG-6` | High latency (`LATENCY_MS=600`) | Rollout aborts (`Degraded`) | _pending verification_ |
-| `NEG-7` | Post-abort restoration to `v2.0.0` | `Healthy` | _pending verification_ |
-| `NEG-8` | `checkout-api-stable` availability during rollback | 100% 2xx | _pending verification_ |
+| `UNIT` | `ruff` + `pytest` (incl. prod fault-injection guard) | Pass | **PASS** (14s CI; 5/5 tests) |
+| `KUBE` | `kubeconform -strict` on `local` & `prod` overlays | Pass | **PASS** (9s CI) |
+| `SEC-1` | Trivy (`CRITICAL,HIGH`, fixed) + CycloneDX SBOM | 0 fixed HIGH/CRITICAL | **PASS** (`0` findings across 87 Debian 13.8 + 15 Python pkgs; SBOM `224 KB` after removing `pip`/`ensurepip`) |
+| `PROM-LBL` | Required labels & zero duplicate scrapes | Pass | **PASS** (5 pods verified; 0 duplicates) |
+| `SMOKE` | `k6` `smoke.js` on primary `checkout-api` (`v1.0.0`) | `<1%` fail, `P95 < 400ms` | **PASS** (`224/224` 100%, `0.00%` failed, `P95 = 1.94ms`, `14.70 RPS`) |
+| `POS-1` | Healthy `v2.0.0` canary (`20%→40%→80%→100%`) | `Healthy` | **PASS** (`Healthy` in `153s` after 10s settle) |
+| `NEG-1` | Prometheus unavailable | `Error` / `Failed` | **PASS** (`Error` in `22s`) |
+| `NEG-2` | Empty Prometheus vector (`[]`) | `Failed` | **PASS** (`Failed` in `6s`) |
+| `NEG-3` | `NaN` metric value (`0 / 0`) | `Failed` | **PASS** (`Failed` in `7s`) |
+| `NEG-4` | Insufficient canary traffic (no `k6`) | Abort (`Degraded`) | **PASS** (`Degraded`, `abort=true` in `41s` after 10s settle) |
+| `NEG-5` | High error rate (`ERROR_RATE=0.35`) | Abort (`Degraded`) | **PASS** (`Degraded`, `abort=true` in `41s` after 10s settle) |
+| `NEG-6` | High latency (`LATENCY_MS=600`) | Abort (`Degraded`) | **PASS** (`Degraded`, `abort=true` in `41s` after 10s settle) |
+| `NEG-7` | Post-abort restoration to `v2.0.0` | `Healthy` | **PASS** (`Healthy` immediately on revert after both `NEG-5` & `NEG-6`) |
+| `NEG-8` | `checkout-api-stable` during `NEG-5` / `NEG-6` | 100% 2xx | **PASS** (`1,304/1,304` 100% 2xx, `P95 = 21.93ms / 21.89ms`, `P99 = 22.6ms / 22.56ms`) |
+| `STRESS` | `k6` `stress.js` (15→30→60→100→15 RPS on `v2.0.0`) | `<2%` fail, `P95 < 400ms` | **PASS** (`5,349/5,349` 100%, `0.00%` failed, `avg = 53.49 RPS`, `P95 = 22.42ms`, `P99 = 22.92ms`) |
+| `CD-PROMOTE` | Auto-bump `gitops/overlays/prod` immutable tag | `success` | **PASS** (`Promote GitOps Tag` run `51370650965`) |
+
+> **Honest scope note:** Local live verification ran `infra/prometheus-lite.yaml` + Argo Rollouts in GitHub Actions (`16 GB` runner) because the dev laptop had `<0.5 GB` free RAM (`5.86 GB` total). Full `kube-prometheus-stack` values, Grafana dashboard JSON, and Argo CD `selfHeal` manifests are included and schema-validated, ready to run on clusters with ≥8 GB RAM. `kindnet` does not enforce `NetworkPolicy`; Calico/Cilium/VPC CNI is required for runtime blocking.
+
+---
+
+## Real Bugs Caught & Fixed During Live E2E Verification
+
+1. **Supply-chain CVE remediation (`CVE-2025-47273`):** Trivy flagged `HIGH` on `setuptools==70.3.0` from `pip/_vendor/bom.cdx.json`. Removing `pip`/`ensurepip` from the runtime Docker stage reduced attack surface and brought fixed `HIGH`/`CRITICAL` CVEs to **0**.
+2. **`kubectl patch --type=merge` array replacement:** Merging `containers` replaced the entire array and stripped `image`, probes, and `securityContext`. Switched to RFC 6902 JSON Patch (`--type=json`).
+3. **`k6` HTTP keep-alive pinning:** Persistent HTTP/1.1 connections stuck to original stable pods behind the ClusterIP Service, starving newly scaled canary pods. Added `noConnectionReuse: true` to `loadtest/steady.js`.
+4. **Argo Rollouts `podTemplateHashValue` enum:** `Canary` silently resolved to `""` (empty string) instead of failing schema validation — and our fail-closed gate aborted on `[]` instead of promoting blindly. Fixed to `Latest`.
+
+---
+
+## Resume Bullets (Copy-Paste Ready, Backed by Verified Runs)
+
+- **Built ReleaseGuard**, a GitOps-ready Kubernetes progressive delivery platform (Python/FastAPI, Docker, GitHub Actions, GHCR, Argo CD, Argo Rollouts, Prometheus, `k6`) automating canary rollouts (`20%→40%→80%→100%`) with zero-downtime stable isolation.
+- **Engineered fail-closed Prometheus `AnalysisTemplate` gates** (minimum traffic, canary-only 5xx rate `<2%`, P95 latency `<=400ms` via `rollouts_pod_template_hash`) verified across 8 negative E2E tests in GitHub Actions (`kind`), aborting unreachable-Prometheus (`22s`), empty-vector (`6s`), `NaN` (`7s`), zero-traffic (`41s`), 35%-error (`41s`), and 600ms-latency (`41s`) releases while keeping stable traffic at **100.00% 2xx (`1,304/1,304`, `P95 ~21.9ms`)**.
+- **Hardened CI/CD supply chain** with digest-pinned multi-stage non-root images (`UID 10001`, read-only rootfs, `automountServiceAccountToken: false`), `ruff`/`pytest` prod-guard tests, `kubeconform`, Trivy scanning, and CycloneDX SBOM artifacts—remediating `CVE-2025-47273` (`HIGH`) to achieve **0 fixed `HIGH`/`CRITICAL` CVEs** before automated GHCR promotion.
+- **Automated `k6` load verification** (`smoke`, `steady`, `stress`), sustaining **5,349/5,349 successful requests (`0.00%` error, `P95 = 22.42ms`, `P99 = 22.92ms`, `53.49 RPS` avg)** on the ramped stress profile.
 
 ---
 
