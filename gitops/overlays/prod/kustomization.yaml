@@ -6,4 +6,4 @@ resources:
 images:
   - name: ghcr.io/karambitbarrage15/checkout-api
     newName: ghcr.io/karambitbarrage15/checkout-api
-    newTag: sha-c741813
+    newTag: sha-099848c
