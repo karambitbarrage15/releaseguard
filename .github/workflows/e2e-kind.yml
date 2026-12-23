@@ -55,6 +55,12 @@ jobs:
           docker build -t checkout-api:v1.0.0 ./app
           kind load docker-image checkout-api:v1.0.0 --name releaseguard
           kubectl apply -k gitops/overlays/local
+          for _ in $(seq 1 30); do
+            if [ "$(kubectl get pods -l app=checkout-api -n checkout --no-headers 2>/dev/null | wc -l)" -ge 5 ]; then
+              break
+            fi
+            sleep 2
+          done
           kubectl wait --for=condition=Ready pod -l app=checkout-api -n checkout --timeout=120s
           kubectl create configmap k6-scripts -n checkout \
             --from-file=smoke.js=loadtest/smoke.js \

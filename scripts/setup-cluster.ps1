@@ -86,7 +86,12 @@ kubectl apply -k "$Root\gitops\overlays\local"
 if ($LASTEXITCODE -ne 0) { throw 'Failed to apply gitops/overlays/local.' }
 
 Write-Host '==> Waiting for checkout-api Rollout to become Healthy...' -ForegroundColor Cyan
-kubectl wait --for=condition=Available rollout/checkout-api -n checkout --timeout=180s
+for ($i = 0; $i -lt 30; $i++) {
+    $podCount = (kubectl get pods -l app=checkout-api -n checkout --no-headers 2>$null | Measure-Object).Count
+    if ($podCount -ge 5) { break }
+    Start-Sleep -Seconds 2
+}
+kubectl wait --for=condition=Ready pod -l app=checkout-api -n checkout --timeout=180s
 if ($LASTEXITCODE -ne 0) {
     kubectl get pods -n checkout
     throw 'Rollout checkout-api did not become ready in time.'
